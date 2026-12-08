@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from ai_native.config import Settings, configure_logging, get_settings
 from ai_native.db.core import database
 from ai_native.db.models import Asset, RuntimeIncident, SessionToken, User, Version, new_id, now
-from ai_native.runtime.package import CSP, ENTRY_LIMIT, instrument, normalize_image
+from ai_native.runtime.package import COVER_LIMIT, CSP, ENTRY_LIMIT, instrument, normalize_image
 from ai_native.services import catalog, jobs
 from ai_native.services.security import (
     EMAIL,
@@ -272,6 +272,17 @@ def create_app(
     def task(job_id: UUID, user: User = Depends(authorized), db: Session = Depends(connection)):
         return jobs.detail(db, str(job_id), user.id)
 
+    @app.get('/api/jobs/{job_id}/report')
+    @app.get('/api/jobs/{job_id}/campaign')
+    def generation_report(job_id: UUID, user: User = Depends(authorized), db: Session = Depends(connection)):
+        draft = jobs.detail(db, str(job_id), user.id)['draft']
+        if not draft or not draft['report_url']:
+            raise catalog.CatalogError(404, 'report_missing', '找不到该版本的验收报告')
+        filename = 'campaign-report.json' if draft['report_url'].endswith('/campaign') else 'generation-report.json'
+        key = draft['entry_key'].removesuffix('index.html') + filename
+        return Response(storage.get(key, 512 * 1024), media_type='application/json',
+                        headers={'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'})
+
     def make_play(version: Version, mode: str) -> dict:
         session_id = new_id()
         claims = {'sid': session_id, 'version': version.id, 'mode': mode}
@@ -291,6 +302,16 @@ def create_app(
     ):
         _, version = catalog.owned_version(db, user.id, str(game_id), str(version_id))
         return make_play(version, 'preview')
+
+    @app.get('/api/games/{game_id}/versions/{version_id}/cover')
+    def draft_cover(
+        game_id: UUID, version_id: UUID, user: User = Depends(authorized), db: Session = Depends(connection)
+    ):
+        _, version = catalog.owned_version(db, user.id, str(game_id), str(version_id))
+        return Response(
+            storage.get(version.cover_key, COVER_LIMIT), media_type='image/png',
+            headers={'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, no-store'},
+        )
 
     @app.post('/api/games/{game_id}/versions/{version_id}/publish')
     def publish(
@@ -312,7 +333,7 @@ def create_app(
     def cover(game_id: UUID, db: Session = Depends(connection)):
         version = catalog.current_version(db, str(game_id))
         return Response(
-            storage.get(version.cover_key, 512 * 1024),
+            storage.get(version.cover_key, COVER_LIMIT),
             media_type='image/png',
             headers={'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-cache'},
         )

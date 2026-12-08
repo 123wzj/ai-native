@@ -7,12 +7,13 @@ export type PlaySession = {
   play_session_id: string; version_id: string; title: string; controls: string; runtime_url: string;
   event_token: string; expires_in: number;
 };
-export type Stage = 'plan' | 'generate' | 'validate' | 'store';
+export type Stage = 'plan' | 'generate' | 'validate' | 'cover' | 'store' | 'review' | 'slice' | 'slice_test'
+  | `levels_${number}` | 'level_plan' | 'report' | 'integrate' | 'repair' | 'slice_repair';
 export type Job = {
   job_id: string; status: 'pending' | 'running' | 'succeeded' | 'failed'; asset_ids: string[];
   current_step: Stage | null;
-  steps: { stage: Stage; attempt: number; summary: string; state: string }[];
-  draft: { game_id: string; version_id: string; entry_key: string; state: 'draft' | 'published' } | null;
+  steps: { stage: Stage; attempt: number; summary: string; state: string; duration_ms?: number | null }[];
+  draft: { game_id: string; version_id: string; entry_key: string; cover_url?: string; state: 'draft' | 'published'; report_url?: string | null } | null;
   failure: { code: string; stage: Stage; summary: string } | null;
 };
 

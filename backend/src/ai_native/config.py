@@ -1,7 +1,7 @@
 import logging
 from functools import lru_cache
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     llm_base_url: str = ''
     llm_model: str = ''
     llm_api_key: SecretStr = SecretStr('')
+    llm_read_timeout_seconds: float = Field(default=180, gt=0)
     cookie_secure: bool = False
     verify_browser: bool = True
     lease_seconds: int = 45

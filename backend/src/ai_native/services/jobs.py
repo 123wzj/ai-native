@@ -110,11 +110,17 @@ def detail(db: Session, job_id: str, owner: str) -> dict:
     job = db.get(Job, job_id)
     if not job or job.owner_id != owner:
         raise CatalogError(404, 'job_missing', '找不到该生成任务')
-    steps = db.scalars(select(JobStep).where(JobStep.job_id == job.id).order_by(JobStep.started_at))
+    steps = list(db.scalars(select(JobStep).where(JobStep.job_id == job.id).order_by(JobStep.started_at)))
     version = db.scalar(select(Version).where(Version.generation_job_id == job.id))
     assets = db.scalars(
         select(JobAsset.asset_id).where(JobAsset.job_id == job.id).order_by(JobAsset.position)
     )
+    report_url = None
+    reports = {step.stage for step in steps if step.state == 'succeeded'}
+    if 'integrate' in reports:
+        report_url = f'/api/jobs/{job.id}/campaign'
+    elif 'report' in reports:
+        report_url = f'/api/jobs/{job.id}/report'
     return {
         'job_id': job.id,
         'asset_ids': list(assets),
@@ -122,13 +128,20 @@ def detail(db: Session, job_id: str, owner: str) -> dict:
         'current_step': job.current_step,
         'updated_at': utc_iso(job.updated_at),
         'steps': [
-            {'stage': s.stage, 'attempt': s.attempt, 'state': s.state, 'summary': s.summary} for s in steps
+            {
+                'stage': s.stage, 'attempt': s.attempt, 'state': s.state, 'summary': s.summary,
+                'duration_ms': max(0, round((s.finished_at - s.started_at).total_seconds() * 1000))
+                if s.finished_at else None,
+            }
+            for s in steps
         ],
         'draft': {
             'game_id': version.game_id,
             'version_id': version.id,
             'entry_key': version.entry_key,
+            'cover_url': f'/api/games/{version.game_id}/versions/{version.id}/cover',
             'state': version.state,
+            'report_url': report_url,
         }
         if version
         else None,

@@ -1,12 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter, Link, NavLink, Route, Routes, useNavigate, useParams } from 'react-router-dom';
+import { BrowserRouter, Link, NavLink, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api, message, post, RequestError } from './api';
 import type { Game, Job, PlaySession, Stage, User } from './api';
 import './style.css';
 
-const stages: Record<Stage, string> = { plan: '玩法策划', generate: '游戏生成', validate: '运行校验', store: '版本保存' };
+const stages: Partial<Record<Stage, string>> = {
+  plan: '玩法策划', generate: '游戏生成', validate: '运行校验', cover: '生成封面', store: '版本保存',
+  review: '策划审查', slice: '首关设计', slice_test: '首关试玩',
+  level_plan: '关卡策划', report: '验收报告',
+  integrate: '战役验收', repair: '关卡修复', slice_repair: '首关修复',
+};
 const states: Record<Job['status'], string> = { pending: '等待处理', running: '正在生成', succeeded: '生成完成', failed: '生成失败' };
 const dates = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium' });
 
@@ -140,7 +145,9 @@ function Play() {
 function Create({ user }: { user: User | null }) {
   const [prompt, setPrompt] = useState('');
   const [file, setFile] = useState<File | null>(null);
-  const [jobId, setJobId] = useState('');
+  const [search, setSearch] = useSearchParams();
+  const jobId = search.get('job') ?? '';
+  const setJobId = (id: string) => setSearch(id ? { job: id } : {}, { replace: true });
   const [job, setJob] = useState<Job | null>(null);
   const [preview, setPreview] = useState<PlaySession | null>(null);
   const [busy, setBusy] = useState(false);
@@ -150,7 +157,7 @@ function Create({ user }: { user: User | null }) {
   const draftUrl = useMemo(() => job?.draft ? `/api/games/${job.draft.game_id}/versions/${job.draft.version_id}` : '', [job]);
 
   useEffect(() => {
-    if (!jobId) return;
+    if (!jobId || !user) return;
     let alive = true;
     let timer: number | undefined;
     const poll = async () => {
@@ -168,7 +175,7 @@ function Create({ user }: { user: User | null }) {
     };
     void poll();
     return () => { alive = false; window.clearTimeout(timer); };
-  }, [jobId]);
+  }, [jobId, user]);
 
   async function generate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -203,7 +210,7 @@ function Create({ user }: { user: User | null }) {
     <div className="creation-grid">
       <form className="panel" onSubmit={generate}>
         <label>游戏创意<textarea required maxLength={2000} rows={5} value={prompt}
-          placeholder="例如，设计一艘飞船收集五颗星星的小游戏" onChange={event => setPrompt(event.target.value)} /></label>
+          placeholder="描述玩法、目标和关卡（例如：不要关卡，驾驶飞船收集星星并躲避陨石）" onChange={event => setPrompt(event.target.value)} /></label>
         <label>素材图片 <small>可选，PNG 或 JPEG，最大 5 MiB</small>
           <input aria-label="素材图片" type="file" accept="image/png,image/jpeg"
             onChange={event => setFile(event.target.files?.[0] ?? null)} /></label>
@@ -216,10 +223,12 @@ function Create({ user }: { user: User | null }) {
         {job && <>
           <strong className={`status ${job.status}`}>{states[job.status]}</strong>
           <ol>{job.steps.map(step => <li key={`${step.stage}-${step.attempt}`}>
-            <span className="step-name">{stages[step.stage]}{step.attempt > 1 ? ' · 修复' : ''}</span>
-            <small className={step.state === 'failed' ? 'failure' : ''}>{step.summary}</small></li>)}</ol>
+            <span className="step-name">{stages[step.stage] ?? (step.stage.startsWith('levels_') ? '关卡生成' : step.stage)}{step.attempt > 1 ? ' · 复试' : ''}</span>
+            <small className={step.state === 'failed' ? 'failure' : ''}>{step.summary}{step.duration_ms != null ? ` · ${(step.duration_ms / 1000).toFixed(1)} 秒` : ''}</small></li>)}</ol>
           {job.failure && <p className="alert" role="alert">{job.failure.summary}</p>}
-          {job.draft && <><p className="artifact" title={job.draft.entry_key}>版本产物 · {job.draft.entry_key}</p>
+          {job.draft && <>{job.draft.cover_url && <img className="draft-cover" src={job.draft.cover_url} alt="生成的游戏封面" />}
+            <p className="artifact" title={job.draft.entry_key}>版本产物 · {job.draft.entry_key}</p>
+            {job.draft.report_url && <p><a href={job.draft.report_url} target="_blank" rel="noopener noreferrer">查看玩法规格与验收报告 ↗</a></p>}
             <div className="actions"><button type="button" className="button ghost" disabled={busy} onClick={() => act('preview')}>预览游戏</button>
               {published || job.draft.state === 'published'
                 ? <Link to={`/play/${job.draft.game_id}`} className="button primary">游玩已发布版本</Link>

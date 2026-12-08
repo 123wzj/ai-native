@@ -26,7 +26,7 @@ Web 与 API 同源。请求和响应默认用 JSON，素材上传使用 multipar
 ### 关键载荷
 
 - **创建任务**。`prompt` 为去除首尾空白后非空的字符串，`asset_ids` 缺省为空数组。MVP 验证至少一张 PNG/JPEG 的演示，默认允许一次附带一张图片。默认每张图片上限 5 MiB，解码尺寸最大 4096×4096；配置变更同步更新 Web 提示和校验用例。
-- **任务详情**。`status` 为 `pending`、`running`、`succeeded`、`failed`。`current_step` 使用 `plan`、`generate`、`validate`、`store`。步骤项提供 `stage`、`attempt`、`state` 和可读 `summary`。成功响应含 `game_id`、`version_id` 和可供所有者核对的产物标识，失败响应含 `code`、`stage` 和脱敏 `summary`。
+- **任务详情**。`status` 为 `pending`、`running`、`succeeded`、`failed`。普通任务的 `current_step` 使用 `plan`、`generate`、`validate`、`store`。十关战役增加策划审查、首关设计与校验、分批关卡设计、整体验收及局部修复。步骤项提供 `stage`、`attempt`、`state`、可读 `summary` 和结束后的 `duration_ms`。成功响应含 `game_id`、`version_id` 和可供所有者核对的产物标识，失败响应含 `code`、`stage` 和脱敏 `summary`。
 - **游戏卡片**。返回 `game_id`、`version_id`、`title`、`cover_url`、`author`、`description`、`tags` 和 `published_at`。`published_at` 使用 ISO 8601 UTC，排序为发布时间倒序。
 - **运行会话**。预览与游玩入口都返回 `play_session_id`、`version_id`、`runtime_url`、短期事件凭证与有效期。公开 Play 最初获得的会话绑定当时发布版本，后续发布更新新会话的选择。
 
@@ -49,3 +49,22 @@ Web 与 API 同源。请求和响应默认用 JSON，素材上传使用 multipar
 - **隔离**。嵌入和响应头都应用 sandbox，仅启用脚本权限。限制资源来源、网络、表单和基础 URL，运行页使用 `Referrer-Policy: no-referrer`。Web 宿主验证事件窗口、随机会话标识及结构，对字符串和序列设置上限。
 - **事件**。桥接脚本发送 `ready`、`error` 或 `timeout`。提交的事件含 `event_id`、`type`、`stage` 与 `summary`。版本来自有效上报凭证。可选的回放上下文含运行时版本、产物哈希、视口、浏览器信息、随机种子和按逻辑帧记录的控制输入。
 - **回放**。受控样例用固定逻辑帧、可设种子的随机数和统一输入接口。Playwright 校验固定版本及哈希，回放相同序列。结果记录 `reproduced`、`not_reproduced` 或 `insufficient_context`。验证浏览器拦截外部网络请求并限制耗时。
+
+## 十关横版创作契约
+
+- 自然语言十关横版创意进入 `campaign.v1` 分支。主策划生成十关矩阵，包含难度、指定机制、路线取舍和测试目标。规则审查确认后，关卡 Agent 分别生成首关、2–4 关、5–7 关和 8–10 关。Agent 通过 LangGraph 状态接收结构化任务、对象引用和失败反馈。
+- 模型关卡输出为 JSON，关卡由 3–4 个有界机关段构成。编译器生成地形、敌人、道具和检查点并嵌入平台维护的运行时代码。输入图片发给策划 Agent，也用作封面素材。来自模型和上传素材的内容没有执行权限。
+- 首关校验完成后记录引擎摘要。集成阶段如检测到不同引擎版本则停止任务。浏览器使用实机使用的 `step` 验证双路线、十关连续推进、护盾跨关和实际死亡恢复。可复现的关卡失败回传关号、该关旧布局和摘要，最多局部重写一轮并重放对应候选。
+- `GET /api/jobs/{job_id}/campaign` 仅对创作者本人开放。响应对应 `games/{game_id}/{version_id}/campaign-report.json`，包含实际模型模式、策划、运行时哈希、关卡版本引用、素材引用、修复记录和重放输入。普通任务的 `report_url` 为空。Play 仍使用 v1 清单绑定版本。
+
+## 通用生成契约
+
+每项新任务先保存 Pydantic `CreationPlan`，涵盖创意转写出的核心循环、目标、失败规则、关卡模式与确切数量。`stageless`、`single`、`multi` 分别对应 `0`、`1`、`2–20`。后续节点从这份规格读取关卡要求。横版引擎使用规格中的数量分批制作及运行引擎回放，其余玩法使用自包含 HTML 及测试场景。
+
+HTML 的唯一可见 `data-game-root` 实时同步 `data-game-phase`、`data-game-level-count`、`data-game-level`、`data-game-progress`。阶段为 `ready`、`playing`、`won` 或 `lost`。无关卡的当前关卡为 `0`，有限关卡从 `1` 开始。进展从 `0` 开始。验收器在 Chromium 中执行规格给出的有界按键、点击和等待，检查关卡顺序、玩法结果及刷新重开。点击标识使用包内可见的 `data-game-action`。校验失败的候选仍处于暂存区。
+
+创作者通过 `GET /api/jobs/{job_id}/report` 读取同版本报告，其中包括策划、测试路径及最终产物摘要。现有 `/campaign` 路径继续解析战役报告。普通 HTML 版本在原游戏包路径下新增 `generation-report.json`。
+
+## 封面产物
+
+通用和横版生成在完整玩法验收后调用封面 Agent。模型使用游戏规格与可选参考图生成绘图图层，后端校验后渲染为 800×450 PNG。模型绘制失败时，隔离浏览器从该游戏入口截图。报告记录 `cover.source`、`cover.concept` 与 `cover.sha256`。封面与游戏入口保存在同一版本前缀，`GET /api/games/{game_id}/versions/{version_id}/cover` 向创作者提供该版本的封面预览。已发布游戏通过公开封面接口读取。

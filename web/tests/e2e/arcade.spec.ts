@@ -20,6 +20,10 @@ test('register, upload, generate, preview, publish and play a remote artifact', 
   await page.getByRole('button', { name: '生成游戏' }).click();
   await expect(page.getByText('生成完成', { exact: true })).toBeVisible({ timeout: 35000 });
   await expect(page.getByText('版本保存', { exact: true })).toBeVisible();
+  await expect(page.getByText('生成封面', { exact: true })).toBeVisible();
+  const cover = page.getByRole('img', { name: '生成的游戏封面' });
+  await expect(cover).toBeVisible();
+  await expect.poll(() => cover.evaluate(img => (img as HTMLImageElement).naturalWidth)).toBe(800);
   await page.getByRole('button', { name: '预览游戏' }).click();
   const frame = page.frameLocator('iframe[title="游戏运行区"]');
   await expect(frame.locator('[data-game-root]')).toBeVisible();

@@ -3,39 +3,18 @@ from datetime import timedelta
 from uuid import uuid4
 
 import pytest
-from fastapi.testclient import TestClient
 from langgraph.checkpoint.sqlite import SqliteSaver
-from moto import mock_aws
 from sqlalchemy import select
 
 from ai_native.agent.model import Model
 from ai_native.config import Settings
-from ai_native.db.core import database
-from ai_native.db.models import Base, Job, RuntimeIncident, Version, now
-from ai_native.main import create_app
+from ai_native.db.models import Job, RuntimeIncident, Version, now
 from ai_native.runtime.package import CSP, GameDesign, build_bundle, cover_art, fixture_entry
 from ai_native.runtime.replay import replay
 from ai_native.runtime.verify import run_browser
 from ai_native.services import catalog, jobs
-from ai_native.storage.s3 import ObjectStore, StorageError
+from ai_native.storage.s3 import StorageError
 from ai_native.worker import Worker
-
-
-@pytest.fixture
-def app(tmp_path):
-    config = Settings(
-        database_url=f'sqlite:///{(tmp_path / "db.sqlite3").as_posix()}',
-        s3_endpoint='https://s3.amazonaws.com',
-        verify_browser=False,
-    )
-    with mock_aws():
-        db = database(config.database_url)
-        Base.metadata.create_all(db.kw['bind'])
-        store = ObjectStore(config)
-        store.client.create_bucket(Bucket=store.bucket)
-        with TestClient(create_app(config, db, store)) as client:
-            yield client, db, store, config
-        db.kw['bind'].dispose()
 
 
 def login(client, email='creator@example.com'):
@@ -83,7 +62,7 @@ def test_generate_preview_publish_and_read_object(app):
     execute(db, store, config)
     detail = client.get(f'/api/jobs/{task}').json()
     assert detail['status'] == 'succeeded', detail
-    assert [step['stage'] for step in detail['steps']] == ['plan', 'generate', 'validate', 'store']
+    assert [step['stage'] for step in detail['steps']] == ['plan', 'generate', 'validate', 'cover', 'store', 'report']
     draft = detail['draft']
     base = f'/api/games/{draft["game_id"]}/versions/{draft["version_id"]}'
     assert client.get('/api/games').json() == []
@@ -254,6 +233,38 @@ def test_live_adapter_sends_two_distinct_roles_and_picture(monkeypatch):
     assert data['validation_feedback'] == 'validation feedback' and data['seed'] == 19
 
 
+def test_live_planner_retries_incompatible_field_types_once(monkeypatch):
+    import json
+
+    design = GameDesign(
+        title='潮汐灯塔',
+        description='夜海中的三座灯塔',
+        controls='点击灯塔或按空格',
+        tags=['街机', '灯塔'],
+        mechanic='点亮三座灯塔即获胜',
+    )
+    invalid = design.model_dump() | {
+        'controls': {'space': '点亮'},
+        'mechanic': {'win': '三座全亮'},
+        'tags': ['一', '二', '三', '四', '五', '六'],
+    }
+    replies = iter((json.dumps(invalid), design.model_dump_json()))
+    calls = []
+    picture = cover_art(3)
+
+    def call(role, task, image):
+        calls.append((role, dict(task), image))
+        return next(replies)
+
+    model = Model(Settings(llm_mode='live'))
+    monkeypatch.setattr(model, 'call', call)
+    assert model.plan('用参考图做一款灯塔游戏', picture) == design
+    assert len(calls) == 2
+    assert 'JSON Schema' in calls[0][0]
+    assert all(call_data[2] == picture for call_data in calls)
+    assert all(field in calls[1][1]['schema_feedback'] for field in ('controls', 'mechanic', 'tags'))
+
+
 def test_metadata_constraint_failure_keeps_objects_private(app, monkeypatch):
     from sqlalchemy.exc import IntegrityError
 
@@ -271,4 +282,8 @@ def test_metadata_constraint_failure_keeps_objects_private(app, monkeypatch):
     assert result['failure']['code'] == 'metadata_failed'
     assert result['draft'] is None
     assert client.get('/api/games').json() == []
-    assert store.client.list_objects_v2(Bucket=store.bucket, Prefix='games/')['KeyCount'] == 3
+    contents = store.client.list_objects_v2(Bucket=store.bucket, Prefix='games/')['Contents']
+    assert {item['Key'].rsplit('/', 1)[-1] for item in contents} == {
+        'index.html', 'manifest.json', 'cover.png', 'generation-report.json',
+    }
+    assert client.get(f'/api/jobs/{task}/report').status_code == 404

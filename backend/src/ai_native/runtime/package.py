@@ -147,7 +147,7 @@ main{{min-height:100%;display:grid;place-content:center;font:16px system-ui;text
 canvas{{display:block;width:min(100%,640px);height:auto;border:1px solid {light};border-radius:12px;image-rendering:pixelated}}
 p{{margin:12px 0 4px;color:{accent}}} #asset{{display:none}}button{{color:white;background:#3b2863;border:0;
  border-radius:8px;padding:9px 14px;margin:4px;cursor:pointer}}
-</style></head><body><main data-game-root>
+</style></head><body><main data-game-root data-game-phase="playing" data-game-level-count="0" data-game-level="0" data-game-progress="0">
 <canvas width="480" height="270" tabindex="0" aria-label="游戏画布"></canvas>{sprite}
 <p>得分 <output>0</output> / 5</p><div>
 <button data-key="ArrowLeft">←</button><button data-key="Space">{action}</button><button data-key="ArrowRight">→</button>
@@ -185,6 +185,9 @@ function step(code) {{
     else if(mode==='memory'){{score=0;reveal=true;}}
   }}
   output.textContent=score===5?'5 · 已完成':score;
+  const root = output.closest('[data-game-root]');
+  root.dataset.gameProgress = score;
+  root.dataset.gamePhase = score === 5 ? 'won' : 'playing';
   paint();
 }}
 window.addEventListener('keydown',event=>{{
