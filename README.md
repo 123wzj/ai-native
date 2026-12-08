@@ -1,52 +1,38 @@
-# AI Native 互动游戏平台
+# 星屿 · AI Native 互动游戏平台
 
-这是一个 AI Agent 后端工程师面试项目。创作者提交文字创意和图片，平台通过多 Agent 工作流生成可玩的网页游戏。创作者可以预览并发布，玩家可以在首页发现游戏，并从对象存储动态加载已发布版本。
+星屿支持邮箱登录、素材上传、游戏创作、预览、发布和游玩。LangGraph 将创作拆为玩法策划、游戏生成、运行校验和版本保存，已发布游戏按版本从对象存储加载。
 
-**当前进度**  已完成题面梳理、系统架构、开发规范和项目级 Spec Kit 配置。前端、后端、Worker 和可一键启动的 Demo 待实现。
+## 启动
 
-## MVP 验收范围
+使用带 Docker Compose 的 Docker 环境。在项目根目录运行 `docker compose up --build -d --wait`，然后访问 `http://localhost:8080`。首次构建会下载 Python、Node 和 Debian 浏览器依赖，并构建 MinIO 镜像。可以从 `.env.example` 创建 `.env` 来修改端口和本地演示配置。构建源可用 `BUILD_PYPI_INDEX`、`BUILD_DEBIAN_MIRROR`、`BUILD_GOPROXY` 配置。
 
-- 邮箱注册、登录和退出，刷新后保留有效会话。Create 需要登录才能访问。
-- Create 支持文字创意和 PNG/JPEG 素材。用户可以查看任务状态与步骤摘要，并预览、发布生成的游戏。
-- Home 展示已发布游戏。至少准备三款可玩的示例游戏，其中至少一款通过 Create 生成并发布。
-- Play 根据数据库中的版本元信息从 MinIO 加载游戏包，提供加载中、失败和返回首页等状态。
-- 使用 Docker Compose 一键启动完整演示环境。OAuth 实际接入、任务历史、Remix 和内容审核列为后续扩展。
+启动会初始化数据库和私有 Bucket，发布两款样例，再通过创作任务生成并发布第三款。创建自己的游戏时，先注册账号，填写创意并按需上传一张 PNG 或 JPEG 图片。生成成功后即可预览或发布。
 
-## 技术架构
+默认的 `LLM_MODE=fixture` 用确定性的策划和生成结果运行项目工作流。使用支持图文的 OpenAI 兼容模型服务时，把 `LLM_MODE` 改为 `live` 并配置 `LLM_BASE_URL`、`LLM_MODEL` 和 `LLM_API_KEY`。`LLM_BASE_URL` 指向包含版本前缀的 API 基础路径。已有本地样例时执行 `docker compose up -d api worker` 更新应用配置。
 
-| 层 | 技术与职责 |
+## 架构
+
+| 组件 | 职责 |
 | --- | --- |
-| Web | React、TypeScript、Vite，提供 Auth、Home、Create 和 Play。 |
-| API | Python 3.12、FastAPI、SQLAlchemy、Alembic，负责会话、上传、任务和发布。 |
-| Worker | LangGraph 编排策划、生成、校验和上传。使用持久化 SQLite 检查点支持任务恢复。 |
-| 业务数据库与对象存储 | MySQL 8.4 保存用户、任务和版本元信息。MinIO 保存素材及不可变游戏版本。 |
-| 运行与验收 | sandbox iframe 与 CSP 限制生成代码的运行。Playwright 负责浏览器冒烟测试与游戏故障回放。 |
+| React、TypeScript、Vite | 登录、发现、创作和游玩页面。 |
+| FastAPI、SQLAlchemy、Alembic | 会话、任务、预览授权、发布和元信息迁移。 |
+| LangGraph Worker、SQLite | 多 Agent 工作流、校验后修复、持久化检查点与恢复。 |
+| MySQL、MinIO | 业务记录、任务租约、素材与不可变游戏版本。 |
+| Playwright | 启动与交互校验、端到端页面测试和固定版本故障回放。 |
 
-LangGraph 从检查点恢复生成流程。游戏运行时的故障由浏览器采集，Playwright 使用同一游戏版本、随机种子与输入序列重放。 [架构、接口与数据流](./ARCHITECTURE.md)
+## 开发与验证
 
-## 开发与启动
+创建或激活 Python 3.12 环境，在 `backend/` 安装 `python -m pip install -e '.[dev]'`，运行 `python -m playwright install chromium` 安装测试浏览器。环境已有 Chrome 时也可以将 `ARCADE_BROWSER_EXECUTABLE` 指向其可执行文件。
 
-仓库采用 `backend/` 与 `web/` 的应用目录布局，这两个目录会随代码初始化加入。本地可以用已有的 `ai-native` Conda 环境，或首次执行以下命令创建环境。
-
-```bash
-conda create -n ai-native python=3.12 pip -y
-conda activate ai-native
-```
-
-交付版会提供根目录 `compose.yaml` 和 `.env.example`。配置完成后，在仓库根目录通过以下命令启动 Web、API、Worker、MySQL 与 MinIO。开发环境的数据库连接方式见架构文档。 [部署与验收](./ARCHITECTURE.md#7-开发部署与验收)
-
-```bash
-docker compose up --build
-```
-
-## 规范与验证
-
-用 Spec Kit 完成需求规格、技术计划、任务拆解、编码和验收。项目级技能和模板随仓库维护，功能实施时在 `specs/` 记录规格与任务。
-
-端到端验收覆盖注册登录、上传素材、生成、预览、发布和游玩，并核对任务步骤、数据库记录及对象存储读取日志。另外验证一次 Worker 中断恢复和一次可复现的浏览器游戏故障。
-
-| 文档 | 内容 |
+| 目录 | 命令 |
 | --- | --- |
-| [任务.md](./任务.md) | 面试题面、MVP 范围和提交清单。 |
-| [ARCHITECTURE.md](./ARCHITECTURE.md) | 技术选型、系统边界、接口和部署设计。 |
-| [AGENTS.md](./AGENTS.md) | Spec Kit 流程、代码约定、安全约束和测试要求。 |
+| `backend/` | `python -m pytest -q` |
+| `backend/` | `python -m ruff check src tests migrations` |
+| `web/` | `npm ci`，然后运行 `npm run build` |
+| `web/` | `npm run test:e2e`，使用临时 SQLite 和 Moto S3 测试环境。通过 `ARCADE_BASE_URL` 可改用已启动的 Compose 环境。 |
+
+浏览器测试使用当前 PATH 的 Python，也可以用 `ARCADE_PYTHON` 指定安装了后端开发依赖的解释器。任务验收与实测状态见以下文档。
+
+- [MVP 规格](./docs/spec.md) · [执行计划](./docs/plan.md) · [实施任务](./docs/tasks.md)
+- [架构文档](./ARCHITECTURE.md) · [接口与游戏包](./docs/contracts/mvp.md) · [数据模型](./docs/data-model.md)
+- [快速验收](./docs/quickstart.md) · [实测记录](./docs/validation.md) · [开发规范](./AGENTS.md)

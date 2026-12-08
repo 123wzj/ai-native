@@ -1,0 +1,106 @@
+x-storage-env: &storage-env
+  S3_ACCESS_KEY: ${S3_ACCESS_KEY:-arcade-app}
+  S3_SECRET_KEY: ${S3_SECRET_KEY:-local_arcade_storage_application}
+  S3_BUCKET: ${S3_BUCKET:-ai-native}
+
+x-minio-env: &minio-env
+  MINIO_ROOT_USER: ${MINIO_ROOT_USER:-arcade-admin}
+  MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-local_arcade_storage_admin}
+
+x-backend: &backend
+  image: ai-native-backend:local
+  build:
+    context: .
+    dockerfile: backend/Dockerfile
+    args:
+      PYPI_INDEX: ${BUILD_PYPI_INDEX:-https://pypi.org/simple}
+      DEBIAN_MIRROR: ${BUILD_DEBIAN_MIRROR:-https://deb.debian.org/debian}
+  environment:
+    <<: *storage-env
+    DATABASE_URL: mysql+pymysql://${MYSQL_USER:-arcade}:${MYSQL_PASSWORD:-local_arcade_database}@mysql:3306/${MYSQL_DATABASE:-ai_native}
+    S3_ENDPOINT: http://minio:9000
+    SIGNING_KEY: ${SIGNING_KEY:-local-demo-key-change-before-exposing-this-app}
+    LLM_MODE: ${LLM_MODE:-fixture}
+    LLM_BASE_URL: ${LLM_BASE_URL:-}
+    LLM_MODEL: ${LLM_MODEL:-}
+    LLM_API_KEY: ${LLM_API_KEY:-}
+    CHECKPOINT_PATH: /checkpoints/graph.sqlite3
+
+services:
+  mysql:
+    image: mysql:8.4.13
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-ai_native}
+      MYSQL_USER: ${MYSQL_USER:-arcade}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-local_arcade_database}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-local_arcade_root_database}
+    volumes: ["mysql-data:/var/lib/mysql"]
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysql -h 127.0.0.1 -u \"$$MYSQL_USER\" \"$$MYSQL_DATABASE\" -e 'SELECT 1' >/dev/null"]
+      interval: 3s
+      timeout: 3s
+      retries: 35
+  minio:
+    image: ai-native-minio:local
+    build:
+      context: .
+      dockerfile: infra/minio/Dockerfile
+      args:
+        GOPROXY: ${BUILD_GOPROXY:-https://proxy.golang.org,direct}
+    environment: *minio-env
+    volumes: ["minio-data:/data"]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9000/minio/health/cluster"]
+      interval: 3s
+      timeout: 3s
+      retries: 25
+  storage-init:
+    image: ai-native-minio:local
+    pull_policy: never
+    command: ["sh", "/usr/local/share/arcade/init.sh"]
+    environment:
+      <<: [*storage-env, *minio-env]
+    depends_on:
+      minio: {condition: service_healthy}
+  migrate:
+    <<: *backend
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      mysql: {condition: service_healthy}
+  api:
+    <<: *backend
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      storage-init: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health', timeout=2)"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  worker:
+    <<: *backend
+    command: ["python", "-m", "ai_native.worker"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      storage-init: {condition: service_completed_successfully}
+    volumes: ["checkpoints:/checkpoints"]
+    restart: unless-stopped
+  seed:
+    <<: *backend
+    command: ["python", "-m", "ai_native.seed"]
+    depends_on:
+      api: {condition: service_healthy}
+      worker: {condition: service_started}
+  web:
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+    depends_on:
+      api: {condition: service_healthy}
+      seed: {condition: service_completed_successfully}
+    ports: ["127.0.0.1:${WEB_PORT:-8080}:80"]
+
+volumes:
+  mysql-data:
+  minio-data:
+  checkpoints:
