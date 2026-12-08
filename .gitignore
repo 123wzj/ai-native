@@ -1,0 +1,56 @@
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+!.env.*.example
+.envrc
+/secrets/
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Python and Conda
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+.venv/
+venv/
+.conda/
+ENV/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Frontend dependencies, build output, and tests
+node_modules/
+.vite/
+*.tsbuildinfo
+build/
+dist/
+coverage/
+playwright-report/
+blob-report/
+test-results/
+
+# Local runtime data and logs
+/.local/
+/.data/
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.log
+
+# Editor, Codex user state, and OS files
+.idea/
+.vscode/
+/.codex/auth.json
+/.codex/history.jsonl
+/.codex/sessions/
+.DS_Store
+Thumbs.db
