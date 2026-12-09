@@ -33,6 +33,7 @@ class User(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     email_normalized: Mapped[str] = mapped_column(String(254), unique=True)
     display_name: Mapped[str] = mapped_column(String(100))
+    role: Mapped[str] = mapped_column(String(16), default='creator', server_default='creator')
     password_hash: Mapped[str] = mapped_column(String(160))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
 
@@ -66,6 +67,7 @@ class Job(Base):
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     owner_id: Mapped[str] = mapped_column(ForeignKey('users.id'), index=True)
+    retry_of: Mapped[str | None] = mapped_column(String(36), unique=True)
     prompt: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(16), default='pending')
     current_step: Mapped[str | None] = mapped_column(String(16))
@@ -100,6 +102,10 @@ class Game(Base):
     __tablename__ = 'games'
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     owner_id: Mapped[str] = mapped_column(ForeignKey('users.id'), index=True)
+    visibility: Mapped[str] = mapped_column(String(16), default='active', server_default='active')
+    content_hold: Mapped[str | None] = mapped_column(String(32))
+    package_hold_version_id: Mapped[str | None] = mapped_column(String(36))
+    listing: Mapped[dict | None] = mapped_column(JSON)
     published_version_id: Mapped[str | None] = mapped_column(
         ForeignKey('game_versions.id', use_alter=True, name='fk_game_current_version'), unique=True
     )
@@ -139,3 +145,24 @@ class RuntimeIncident(Base):
     replay_context_key: Mapped[str | None] = mapped_column(String(254))
     replay_status: Mapped[str | None] = mapped_column(String(24))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class MaintainerInvite(Base):
+    __tablename__ = 'maintainer_invites'
+    digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    email: Mapped[str] = mapped_column(String(254))
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class Activity(Base):
+    __tablename__ = 'activity_events'
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    action: Mapped[str] = mapped_column(String(32))
+    actor_id: Mapped[str | None] = mapped_column(String(36))
+    request_id: Mapped[str | None] = mapped_column(String(36))
+    job_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    version_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    play_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now, index=True)

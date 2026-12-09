@@ -37,4 +37,4 @@ addopts = "-ra"
 line-length = 110
 
 [tool.setuptools.package-data]
-"ai_native.runtime" = ["campaign_engine.js"]
+"ai_native.runtime" = ["campaign_engine.js", "arcade_engine.js"]

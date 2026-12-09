@@ -5,16 +5,21 @@ from threading import Event, Thread
 from typing import Any
 
 from langgraph.checkpoint.sqlite import SqliteSaver
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
-from ai_native.agent.model import Model
+from ai_native.agent.model import Model, ModelError
+from ai_native.agent.showcase import ShowcaseModel
+from ai_native.agent.tracing import model_trace
 from ai_native.agent.workflow import graph
 from ai_native.config import Settings, configure_logging, get_settings
 from ai_native.db.core import database
-from ai_native.db.models import Asset, Job, JobAsset
-from ai_native.services.jobs import LeaseLost, claim, finalize, renew, step
+from ai_native.db.models import Activity, Asset, Job, JobAsset
+from ai_native.runtime.showcase import SHOWCASE_JOB
+from ai_native.services.audit import audit
+from ai_native.services.jobs import LeaseLost, claim, fenced_job, finalize, renew, step
+from ai_native.services.security import redact_summary
 from ai_native.storage.s3 import ObjectStore
 
 log = logging.getLogger(__name__)
@@ -64,16 +69,34 @@ class Worker:
                     log.warning('lease renewal ended job_id=%s epoch=%s', job_id, epoch)
                     return
 
+        scope: dict[str, str | int] = {}
+
         def record(stage: str, attempt: int, status: str, summary: str) -> None:
+            scope.update(stage=stage, attempt=attempt)
             with self.db.begin() as db:
-                step(db, job_id, epoch, stage, attempt, status, summary)
+                step(db, job_id, epoch, stage, attempt, status, redact_summary(summary))
+
             log.info('step job_id=%s stage=%s attempt=%d state=%s', job_id, stage, attempt, status)
+
+        def record_model(event: str, data: dict) -> None:
+            with self.db.begin() as db:
+                fenced_job(db, job_id, epoch)
+                if event == 'model.start':
+                    used = db.scalar(select(func.count()).select_from(Activity).where(
+                        Activity.job_id == job_id, Activity.action == 'model.start',
+                    ))
+                    if used >= self.settings.model_call_limit:
+                        raise ModelError('任务已用尽模型调用预算')
+                    scope['call'] = used + 1
+                audit(db, event, job=job_id, data=scope | data)
 
         thread = Thread(target=heartbeat, name='job-heartbeat', daemon=True)
         thread.start()
         config: Any = {'configurable': {'thread_id': job_id}}
+        trace_token = model_trace.set(record_model)
         try:
-            app = graph(self.model, self.storage, saver, record, self.settings.verify_browser)
+            model = ShowcaseModel(self.settings) if job_id == SHOWCASE_JOB else self.model
+            app = graph(model, self.storage, saver, record, self.settings.verify_browser)
             prior = saver.get_tuple(config)
             if prior is None:
                 result = app.invoke(inputs, config, durability='sync')
@@ -94,6 +117,7 @@ class Worker:
         except LeaseLost:
             log.warning('job lease lost job_id=%s epoch=%s', job_id, epoch)
         finally:
+            model_trace.reset(trace_token)
             stopped.set()
             thread.join(timeout=1)
 

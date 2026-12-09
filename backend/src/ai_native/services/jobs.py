@@ -4,9 +4,9 @@ from uuid import UUID
 from sqlalchemy import or_, select, text
 from sqlalchemy.orm import Session
 
-from ai_native.db.models import Asset, Job, JobAsset, JobStep, Version, now
+from ai_native.db.models import Asset, Job, JobAsset, JobStep, User, Version, now
 from ai_native.services.catalog import CatalogError, save_draft
-from ai_native.services.security import utc_iso
+from ai_native.services.security import redact_summary, utc_iso
 
 
 class LeaseLost(RuntimeError):
@@ -17,6 +17,16 @@ def db_now(db: Session):
     if db.get_bind().dialect.name == 'mysql':
         return db.scalar(text('SELECT UTC_TIMESTAMP(6)'))
     return now()
+
+
+def check_budget(db: Session, owner: str, active_limit: int, daily_limit: int) -> None:
+    db.execute(select(User.id).where(User.id == owner).with_for_update()).scalar_one()
+    active = db.scalars(select(Job.id).where(Job.owner_id == owner,
+                        Job.status.in_(['pending', 'running'])).limit(active_limit).with_for_update()).all()
+    daily = db.scalars(select(Job.id).where(Job.owner_id == owner,
+                       Job.created_at >= db_now(db) - timedelta(days=1)).limit(daily_limit).with_for_update()).all()
+    if len(active) >= active_limit or len(daily) >= daily_limit:
+        raise CatalogError(429, 'job_budget', '创作任务已达到并发或每日上限')
 
 
 def submit(db: Session, owner: str, prompt: str, asset_ids: list[UUID], job_id: str | None = None) -> Job:
@@ -102,7 +112,7 @@ def finalize(db: Session, job_id: str, epoch: int, result: dict) -> None:
     else:
         job.status = 'failed'
         job.failure_code = result.get('failure_code', 'generation_failed')
-        job.failure_summary = result.get('failure_summary', '生成任务未能完成')
+        job.failure_summary = redact_summary(result.get('failure_summary', '生成任务未能完成'))
     job.lease_until = None
 
 

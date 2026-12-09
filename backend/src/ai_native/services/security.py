@@ -56,3 +56,8 @@ def read_token(key: str, purpose: str, token: str) -> dict | None:
 
 def utc_iso(value: datetime | None) -> str | None:
     return value.replace(tzinfo=UTC).isoformat() if value else None
+
+
+def redact_summary(summary: str) -> str:
+    return re.sub(r'(?i)https?://\S+|bearer\s+\S+|[^\s@]+@[^\s@]+|[A-Za-z0-9_./+-]{24,}',
+                  '[redacted]', ' '.join(summary.split()))[:240]

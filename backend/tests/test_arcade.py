@@ -197,22 +197,17 @@ def test_event_and_fixed_version_browser_replay(app):
 def test_live_adapter_sends_two_distinct_roles_and_picture(monkeypatch):
     import json
 
-    import httpx
-
     design = GameDesign(
         title='模型接口测试', description='独立策划输出', controls='按空格', tags=['创作'], mechanic='test'
     )
     entry = fixture_entry(design, 19)
     calls = []
 
-    def complete(url, *, timeout, headers, json):
-        calls.append((url, json['messages']))
+    def complete(url, headers, messages):
+        calls.append((url, messages))
         body = design.model_dump_json() if len(calls) == 1 else entry
-        return httpx.Response(
-            200, json={'choices': [{'message': {'content': body}}]}, request=httpx.Request('POST', url)
-        )
+        return {'choices': [{'message': {'content': body}}]}
 
-    monkeypatch.setattr(httpx, 'post', complete)
     model = Model(
         Settings(
             llm_mode='live',
@@ -221,9 +216,10 @@ def test_live_adapter_sends_two_distinct_roles_and_picture(monkeypatch):
             llm_api_key='test-only-key',
         )
     )
+    monkeypatch.setattr(model, '_completion', complete)
     picture = cover_art(2)
     assert model.plan('test prompt', picture) == design
-    assert model.generate(design, 19, picture, 'validation feedback') == entry
+    assert model.call('验证独立角色调用', {'seed': 19, 'validation_feedback': 'validation feedback'}, picture) == entry
     assert len(calls) == 2 and calls[0][1][0]['content'] != calls[1][1][0]['content']
     assert all(call[0] == 'https://model.example.invalid/v1/chat/completions' for call in calls)
     assert all(

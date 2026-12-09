@@ -2,6 +2,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from ai_native.runtime.arcade import ArcadeKind
 from ai_native.runtime.package import GameDesign
 
 MAX_LEVELS = 20
@@ -55,7 +56,8 @@ class CreationPlan(BaseModel):
     design: GameDesign
     mode: Literal['stageless', 'single', 'multi']
     level_count: Annotated[int, Field(strict=True, ge=0, le=MAX_LEVELS)]
-    runtime: Literal['html', 'platformer']
+    runtime: Literal['html', 'platformer', 'arcade']
+    arcade_genre: ArcadeKind | None = None
     core_loop: Rule
     objective: Rule
     failure_rule: Rule
@@ -69,6 +71,9 @@ class CreationPlan(BaseModel):
         if self.runtime == 'platformer':
             if self.level_count == 0 or self.playtest is not None:
                 raise ValueError('横版引擎需要指定关卡数量，由内置搜索器验收')
+        elif self.runtime == 'arcade':
+            if self.arcade_genre is None or self.playtest is not None:
+                raise ValueError('街机引擎需要玩法类型，由内置求解器验收')
         elif self.playtest is None:
             raise ValueError('HTML 玩法必须提供浏览器验收输入及预期结果')
         return self

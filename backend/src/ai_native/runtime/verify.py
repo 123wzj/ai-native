@@ -1,5 +1,6 @@
 import json
 import os
+import signal
 import subprocess
 import sys
 from base64 import b64decode
@@ -19,6 +20,10 @@ def verify_campaign(entry: bytes) -> dict:
     return verify(entry, [], campaign=True)
 
 
+def verify_arcade(entry: bytes) -> dict:
+    return verify(entry, [], arcade=True)
+
+
 def verify_creation(entry: bytes, spec: CreationPlan) -> dict:
     assert spec.playtest is not None
     return verify(entry, [], scenario={'level_count': spec.level_count, 'test': spec.playtest.model_dump()})
@@ -36,7 +41,7 @@ def capture_cover(entry: bytes) -> bytes:
 
 def verify(
     entry: bytes, inputs: list[dict], viewport: dict | None = None, campaign: bool = False,
-    scenario: dict | None = None, capture: bool = False,
+    scenario: dict | None = None, capture: bool = False, arcade: bool = False,
 ) -> dict:
     # Keep service credentials out of the browser subprocess environment.
     names = {
@@ -59,19 +64,33 @@ def verify(
         path = Path(directory) / 'index.html'
         path.write_bytes(entry)
         try:
-            result = subprocess.run(
+            with subprocess.Popen(
                 [sys.executable, '-m', 'ai_native.runtime.browser'],
-                input=json.dumps({'path': str(path), 'inputs': inputs, 'viewport': viewport,
-                                  'campaign': campaign, 'scenario': scenario, 'capture': capture}),
-                env=env,
-                capture_output=True,
-                text=True,
-                encoding='utf-8',
-                check=True,
-                timeout=40 if campaign or scenario is not None else 18,
-            )
-            return json.loads(result.stdout)
+                env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, encoding='utf-8', start_new_session=os.name != 'nt',
+            ) as process:
+                try:
+                    output, _ = process.communicate(
+                        json.dumps({'path': str(path), 'inputs': inputs, 'viewport': viewport,
+                                    'campaign': campaign, 'scenario': scenario, 'capture': capture, 'arcade': arcade}),
+                        timeout=40 if campaign or arcade or scenario is not None else 18,
+                    )
+                except subprocess.TimeoutExpired:
+                    if os.name == 'nt':
+                        subprocess.run(['taskkill', '/T', '/F', '/PID', str(process.pid)],
+                                       capture_output=True, timeout=4, check=False)
+                        if process.poll() is None:
+                            process.kill()
+                    else:
+                        try:
+                            os.killpg(process.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                    raise
+            if process.returncode != 0:
+                return {'errors': ['浏览器验证器执行失败']}
+            return json.loads(output)
         except subprocess.TimeoutExpired:
             return {'errors': ['游戏启动或操作超过验证时限']}
-        except (subprocess.CalledProcessError, ValueError, KeyError):
+        except (OSError, ValueError, KeyError):
             return {'errors': ['浏览器验证器未能运行，请检查 Chromium 安装']}

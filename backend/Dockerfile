@@ -15,4 +15,4 @@ RUN python -c "import tomllib; f=open('/tmp/arcade-pyproject.toml','rb'); print(
 
 COPY backend /app
 RUN pip install --no-cache-dir --no-deps --no-build-isolation .
-CMD ["uvicorn", "ai_native.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+CMD ["uvicorn", "ai_native.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log", "--limit-concurrency", "64"]

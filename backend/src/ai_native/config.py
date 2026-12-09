@@ -24,6 +24,10 @@ class Settings(BaseSettings):
     verify_browser: bool = True
     lease_seconds: int = 45
     poll_seconds: float = 0.6
+    active_job_limit: int = Field(default=3, ge=1, le=20)
+    daily_job_limit: int = Field(default=20, ge=1, le=200)
+    model_call_limit: int = Field(default=24, ge=1, le=60)
+    allow_insecure_model_http: bool = False
     upload_limit: int = 5 * 1024 * 1024
 
 

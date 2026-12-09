@@ -11,7 +11,7 @@ from ai_native.agent.model import Model, ModelError
 from ai_native.runtime.creation import CreationPlan
 from ai_native.runtime.package import COVER_LIMIT, GameDesign, PackageError, build_bundle, load_bundle, validate_entry
 from ai_native.runtime.poster import poster_png, screenshot_png
-from ai_native.runtime.verify import capture_cover, run_browser, verify_creation
+from ai_native.runtime.verify import capture_cover, run_browser, verify_arcade, verify_creation
 from ai_native.services.catalog import stable_id, upload_bundle
 from ai_native.services.security import sha256
 from ai_native.storage.s3 import ObjectStore, StorageError
@@ -96,6 +96,9 @@ def graph(
             key = f'staging/{state["job_id"]}/{attempt}/{sha256(data)}.html'
             storage.put(key, data, 'text/html; charset=utf-8')
         except ModelError as exc:
+            if attempt < 2:
+                record('generate', attempt, 'failed', str(exc))
+                return {'attempt': attempt, 'feedback': str(exc), 'retry': True}
             return fail('generate', attempt, 'generate_failed', str(exc))
         except StorageError:
             return fail('generate', attempt, 'storage_failed', '候选游戏入口无法保存')
@@ -113,7 +116,14 @@ def graph(
             digest = sha256(content)
             proof = None
             creation = state.get('creation')
-            if creation and (verify_browser or model.config.llm_mode == 'live'):
+            if creation and creation['runtime'] == 'arcade':
+                result = verify_arcade(content)
+                if result['errors']:
+                    raise PackageError(result['errors'][0])
+                proof = result['report']
+                if not proof['passed'] or len(proof['runs']) != max(creation['level_count'], 1):
+                    raise PackageError(proof.get('error', '生成的关卡数量不符合规格'))
+            elif creation and (verify_browser or model.config.llm_mode == 'live'):
                 result = verify_creation(content, CreationPlan.model_validate(creation))
                 if result['errors']:
                     raise PackageError(result['errors'][0])
@@ -125,7 +135,7 @@ def graph(
             base = f'staging/{state["job_id"]}/{attempt}/{digest}'
             if creation:
                 key = base + '/generation-report.json'
-                evidence = {'job_id': state['job_id'], 'generation_mode': model.config.llm_mode,
+                evidence = {'job_id': state['job_id'], 'generation_mode': model.generation_mode,
                             'creation': creation, 'playthrough': proof,
                             'artifact_sha256': digest}
                 storage.put(key, json.dumps(evidence, ensure_ascii=False).encode(), 'application/json')
@@ -166,7 +176,7 @@ def graph(
             try:
                 poster = model.poster(state['prompt'], visual_context, picture(state), state['seed'])
                 data = poster_png(poster)
-                source = 'fixture' if model.config.llm_mode == 'fixture' else 'model'
+                source = model.generation_mode if model.generation_mode in {'fixture', 'curated'} else 'model'
                 concept = poster.concept
             except (ModelError, PackageError):
                 record('cover', 1, 'running', '封面绘制不可用，正在截取本游戏画面')
@@ -240,8 +250,8 @@ def graph(
     )
     builder.add_conditional_edges(
         'generate',
-        lambda s: 'stop' if s.get('failure_code') else 'validate',
-        {'stop': END, 'validate': 'validate'},
+        lambda s: 'stop' if s.get('failure_code') else 'retry' if s.get('retry') else 'validate',
+        {'stop': END, 'retry': 'generate', 'validate': 'validate'},
     )
 
     def validated(state: State) -> str:

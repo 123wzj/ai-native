@@ -1,4 +1,5 @@
-export type User = { id: string; email: string; display_name: string };
+export type Role = 'player' | 'creator' | 'maintainer';
+export type User = { id: string; email: string; display_name: string; role: Role };
 export type Game = {
   game_id: string; version_id: string; title: string; cover_url: string; author: string;
   description: string; tags: string[]; published_at: string;
