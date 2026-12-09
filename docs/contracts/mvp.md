@@ -68,3 +68,13 @@ HTML 的唯一可见 `data-game-root` 实时同步 `data-game-phase`、`data-gam
 ## 封面产物
 
 通用和横版生成在完整玩法验收后调用封面 Agent。模型使用游戏规格与可选参考图生成绘图图层，后端校验后渲染为 800×450 PNG。模型绘制失败时，隔离浏览器从该游戏入口截图。报告记录 `cover.source`、`cover.concept` 与 `cover.sha256`。封面与游戏入口保存在同一版本前缀，`GET /api/games/{game_id}/versions/{version_id}/cover` 向创作者提供该版本的封面预览。已发布游戏通过公开封面接口读取。
+
+## 维护接口
+
+- `POST /api/auth/register` 和 `/api/auth/login` 接收 `role`。注册维护者时需要 `invite`。
+- `GET /api/ops` 查看任务状态计数、版本和故障。`GET /api/ops/jobs/{job_id}` 与 `/api/ops/versions/{version_id}` 提供受限事件时间线，版本检查校验私有桶中的入口、封面、清单与元信息。
+- `POST /api/ops/games/{game_id}/visibility` 处理隔离、恢复和归档，`POST /api/ops/games/{game_id}/listing` 修订目录。`POST /api/ops/jobs/{job_id}/retry` 返回来源明确的新任务，相同来源的重复请求返回同一后继任务。
+- `POST /api/runtime/actions` 接收已授权的 `ready` 和 `restart`，按游玩会话限量。既有错误接口仍用于故障与回放信息。
+
+- 三个列表分别为 `GET /api/ops/content`、`GET /api/ops/packages`、`GET /api/ops/tasks`。最后一个默认返回失败任务，可传 `status` 查询其他状态。
+- `POST /api/ops/content/{game_id}/decision` 处置内容并要求 `reason`，`POST /api/ops/packages/{version_id}/decision` 处置异常包并在恢复前校验对象。两类隔离独立解除。`GET /api/ops/content/{game_id}/cover` 提供仅维护者可见的审核封面。

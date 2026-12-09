@@ -15,7 +15,7 @@ x-backend: &backend
     args:
       PYPI_INDEX: ${BUILD_PYPI_INDEX:-https://pypi.org/simple}
       DEBIAN_MIRROR: ${BUILD_DEBIAN_MIRROR:-https://deb.debian.org/debian}
-  environment:
+  environment: &backend-env
     <<: *storage-env
     DATABASE_URL: mysql+pymysql://${MYSQL_USER:-arcade}:${MYSQL_PASSWORD:-local_arcade_database}@mysql:3306/${MYSQL_DATABASE:-ai_native}
     S3_ENDPOINT: http://minio:9000
@@ -23,8 +23,12 @@ x-backend: &backend
     LLM_MODE: ${LLM_MODE:-fixture}
     LLM_BASE_URL: ${LLM_BASE_URL:-}
     LLM_MODEL: ${LLM_MODEL:-}
-    LLM_API_KEY: ${LLM_API_KEY:-}
     CHECKPOINT_PATH: /checkpoints/graph.sqlite3
+    MODEL_CALL_LIMIT: ${MODEL_CALL_LIMIT:-24}
+    ACTIVE_JOB_LIMIT: ${ACTIVE_JOB_LIMIT:-3}
+    DAILY_JOB_LIMIT: ${DAILY_JOB_LIMIT:-20}
+    LLM_READ_TIMEOUT_SECONDS: ${LLM_READ_TIMEOUT_SECONDS:-180}
+    COOKIE_SECURE: ${COOKIE_SECURE:-false}
 
 services:
   mysql:
@@ -69,6 +73,8 @@ services:
       mysql: {condition: service_healthy}
   api:
     <<: *backend
+    mem_limit: 512m
+    cpus: 1.0
     depends_on:
       migrate: {condition: service_completed_successfully}
       storage-init: {condition: service_completed_successfully}
@@ -79,6 +85,13 @@ services:
       retries: 20
   worker:
     <<: *backend
+    mem_limit: 1536m
+    cpus: 2.0
+    pids_limit: 160
+    environment:
+      <<: *backend-env
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      ALLOW_INSECURE_MODEL_HTTP: ${ALLOW_INSECURE_MODEL_HTTP:-false}
     command: ["python", "-m", "ai_native.worker"]
     depends_on:
       migrate: {condition: service_completed_successfully}

@@ -4,6 +4,8 @@ import pytest
 from pydantic import ValidationError
 
 from ai_native.agent.model import Model
+from ai_native.runtime.arcade import CONTROLS
+from ai_native.runtime.showcase import demo_game
 from ai_native.runtime.creation import CreationPlan, Playtest
 from ai_native.services.security import sha256
 from test_arcade import execute, login, submit
@@ -89,6 +91,10 @@ def test_models_get_schema_and_generation_receives_approved_intent(app, monkeypa
     config = config.model_copy(update={'llm_mode': 'live'})
     model = Model(config)
     plan = game_spec(config.model_copy(update={'llm_mode': 'fixture'}), 1)
+    plan = plan.model_copy(update={'runtime': 'arcade', 'arcade_genre': 'puzzle', 'playtest': None})
+    plan.design.controls = CONTROLS['puzzle']
+    _, rules = demo_game('gates')
+    rules = rules.model_copy(update={'boards': rules.boards[:1]})
     prompt = '原本想十关，改成只要一关的拼图。'
 
     def reply(role, task, picture):
@@ -98,7 +104,7 @@ def test_models_get_schema_and_generation_receives_approved_intent(app, monkeypa
             return json.dumps(plan.model_dump())
         assert task['spec']['level_count'] == 1
         assert task['spec']['core_loop'] == plan.core_loop
-        return puzzle_html(1)
+        return rules.model_dump_json()
 
     monkeypatch.setattr(model, 'call', reply)
     approved = model.creation_plan(prompt, None)

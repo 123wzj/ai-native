@@ -3,7 +3,8 @@ import type { FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Link, NavLink, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api, message, post, RequestError } from './api';
-import type { Game, Job, PlaySession, Stage, User } from './api';
+import type { Game, Job, PlaySession, Role, Stage, User } from './api';
+import { Ops } from './ops';
 import './style.css';
 
 const stages: Partial<Record<Stage, string>> = {
@@ -52,6 +53,7 @@ function Home() {
 
 function Auth({ onLogin }: { onLogin: (user: User) => void }) {
   const [register, setRegister] = useState(false);
+  const [role, setRole] = useState<Role>('creator');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const navigate = useNavigate();
@@ -61,16 +63,22 @@ function Auth({ onLogin }: { onLogin: (user: User) => void }) {
     setBusy(true); setError('');
     try {
       if (register) await post('/api/auth/register', data);
-      const user = await post<User>('/api/auth/login', data);
-      onLogin(user); navigate('/create');
+      const user = await post<User>('/api/auth/login', { email: data.email, password: data.password, role });
+      onLogin(user); navigate(user.role === 'maintainer' ? '/ops' : user.role === 'creator' ? '/create' : '/');
     } catch (err) { setError(message(err)); }
     finally { setBusy(false); }
   }
   return <section className="panel auth" aria-labelledby="auth-title">
     <h1 id="auth-title">{register ? '创建账号' : '登录星屿'}</h1>
-    <p className="muted">使用邮箱进入游戏创作台。</p>
+    <p className="muted">使用邮箱选择账号角色。</p>
     <form onSubmit={submit}>
       <label>邮箱<input name="email" required type="email" autoComplete="email" maxLength={254} /></label>
+      <label>账号角色<select name="role" value={role} onChange={event => setRole(event.target.value as Role)}>
+        <option value="player">玩家</option><option value="creator">创作者</option>
+        <option value="maintainer">平台维护者</option>
+      </select></label>
+      {register && role === 'maintainer' && <label>维护者邀请码<input name="invite" type="password"
+        required autoComplete="off" maxLength={128}/></label>}
       <label>密码<input name="password" required type="password" minLength={8} maxLength={128}
         autoComplete={register ? 'new-password' : 'current-password'} /></label>
       <Alert text={error} />
@@ -106,7 +114,9 @@ function GameFrame({ session }: { session: PlaySession }) {
       const data = event.data as BridgeEvent;
       if (data.source !== 'ai-native-runtime' || data.sessionId !== session.play_session_id) return;
       if (data.type === 'ready') {
+        if (loaded.current) return;
         loaded.current = true; window.clearTimeout(timer);
+        void post('/api/runtime/actions', { event_token: session.event_token, action: 'ready' }).catch(() => undefined);
         setState(previous => previous === 'error' ? 'error' : 'ready');
       }
       if (data.type === 'error') { window.clearTimeout(timer); setState('error'); report('error', data); }
@@ -116,7 +126,10 @@ function GameFrame({ session }: { session: PlaySession }) {
   }, [session, cycle]);
   return <div className="runtime">
     <div className="runtime-toolbar"><span>{session.controls}</span>
-      <button className="button ghost" type="button" onClick={() => setCycle(index => index + 1)}>重新开始</button></div>
+      <button className="button ghost" type="button" onClick={() => {
+        void post('/api/runtime/actions', { event_token: session.event_token, action: 'restart' }).catch(() => undefined);
+        setCycle(index => index + 1);
+      }}>重新开始</button></div>
     {state === 'loading' && <p className="runtime-state" role="status">正在从对象存储加载游戏…</p>}
     {state === 'error' && <p className="alert" role="alert">游戏加载或运行失败。请重新开始，或<Link to="/">返回首页</Link>。</p>}
     <iframe key={cycle} ref={el} title="游戏运行区" src={session.runtime_url}
@@ -143,6 +156,7 @@ function Play() {
 }
 
 function Create({ user }: { user: User | null }) {
+  const [modelMode, setModelMode] = useState('');
   const [prompt, setPrompt] = useState('');
   const [file, setFile] = useState<File | null>(null);
   const [search, setSearch] = useSearchParams();
@@ -155,6 +169,11 @@ function Create({ user }: { user: User | null }) {
   const [published, setPublished] = useState(false);
   const inProgress = Boolean(jobId && (!job || ['pending', 'running'].includes(job.status)));
   const draftUrl = useMemo(() => job?.draft ? `/api/games/${job.draft.game_id}/versions/${job.draft.version_id}` : '', [job]);
+
+  useEffect(() => {
+    if (user?.role === 'creator') void api<{model_mode: string}>('/api/health')
+      .then(health => setModelMode(health.model_mode)).catch(() => undefined);
+  }, [user?.role]);
 
   useEffect(() => {
     if (!jobId || !user) return;
@@ -203,10 +222,12 @@ function Create({ user }: { user: User | null }) {
     finally { setBusy(false); }
   }
 
+  if (user && user.role !== 'creator') return <section className="panel auth"><h1>创作游戏</h1><p>需要创作者账号。</p></section>;
   if (!user) return <section className="panel auth"><h1>创作游戏</h1><p className="muted">登录后可提交创意并发布游戏。</p>
     <Link to="/login" className="button primary">登录或注册</Link></section>;
   return <>
     <h1 className="page-title">创作游戏</h1>
+    {modelMode === 'fixture' && <p className="muted">当前使用预置数据演示生成流程。</p>}
     <div className="creation-grid">
       <form className="panel" onSubmit={generate}>
         <label>游戏创意<textarea required maxLength={2000} rows={5} value={prompt}
@@ -258,7 +279,7 @@ function App() {
   return <>
     <header className="site-header"><div className="shell topbar">
       <Link className="brand" to="/"><span className="logo" aria-hidden="true">✦</span><span>星屿</span></Link>
-      <nav aria-label="主导航"><NavLink to="/" end>发现</NavLink><NavLink to="/create">创作</NavLink></nav>
+      <nav aria-label="主导航"><NavLink to="/" end>发现</NavLink>{(!user || user.role === 'creator') && <NavLink to="/create">创作</NavLink>}{user?.role === 'maintainer' && <NavLink to="/ops">维护</NavLink>}</nav>
       <div className="identity">{user ? <><span>{user.display_name}</span>
         <button className="text-button" onClick={logout}>退出</button></> : <Link to="/login" className="button ghost">登录</Link>}</div>
     </div></header>
@@ -266,6 +287,7 @@ function App() {
       <Route path="/" element={<Home />} />
       <Route path="/login" element={<Auth onLogin={setUser} />} />
       <Route path="/create" element={initialized ? <Create user={user} /> : <p role="status">正在检查登录状态…</p>} />
+      <Route path="/ops/*" element={initialized ? <Ops user={user} /> : <p role="status">正在检查登录状态…</p>} />
       <Route path="/play/:gameId" element={<Play />} />
       <Route path="*" element={<section className="panel"><h1>页面不存在</h1><Link to="/">返回首页</Link></section>} />
     </Routes></main>

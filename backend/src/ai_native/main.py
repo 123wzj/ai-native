@@ -17,9 +17,12 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from ai_native.config import Settings, configure_logging, get_settings
 from ai_native.db.core import database
-from ai_native.db.models import Asset, RuntimeIncident, SessionToken, User, Version, new_id, now
+from ai_native.db.models import Activity, Asset, Game, RuntimeIncident, SessionToken, User, Version, new_id, now
 from ai_native.runtime.package import COVER_LIMIT, CSP, ENTRY_LIMIT, instrument, normalize_image
 from ai_native.services import catalog, jobs
+from ai_native.services.audit import audit, use_invite
+from ai_native.services.maintenance import install_maintenance
+from ai_native.services.request_budget import RequestBudget
 from ai_native.services.security import (
     EMAIL,
     issue,
@@ -37,6 +40,7 @@ SESSION_TTL = 7 * 24 * 3600
 
 
 class Credentials(BaseModel):
+    role: Literal['player', 'creator', 'maintainer'] | None = None
     email: str = Field(min_length=3, max_length=254)
     password: str = Field(min_length=8, max_length=128)
 
@@ -47,6 +51,10 @@ class Credentials(BaseModel):
         if not EMAIL.fullmatch(value):
             raise ValueError('邮箱格式无效')
         return value
+
+
+class Registration(Credentials):
+    invite: str = Field(default='', max_length=128)
 
 
 class JobRequest(BaseModel):
@@ -79,8 +87,13 @@ class EventRequest(BaseModel):
     browser: str = Field(default='', max_length=120)
 
 
+class PlayAction(BaseModel):
+    event_token: str = Field(max_length=2048)
+    action: Literal['ready', 'restart']
+
+
 def public_user(user: User) -> dict:
-    return {'id': user.id, 'email': user.email_normalized, 'display_name': user.display_name}
+    return {'id': user.id, 'email': user.email_normalized, 'display_name': user.display_name, 'role': user.role}
 
 
 def redact(summary: str) -> str:
@@ -101,6 +114,7 @@ def create_app(
     storage = store or ObjectStore(settings)
     key = settings.signing_key.get_secret_value()
     app = FastAPI(title='AI Native Arcade', version='1.0')
+    app.add_middleware(RequestBudget, upload_limit=settings.upload_limit)
 
     def error(request: Request, status: int, code: str, message: str) -> JSONResponse:
         return JSONResponse(
@@ -173,6 +187,18 @@ def create_app(
             return user
         raise catalog.CatalogError(401, 'login_required', '请先登录')
 
+    def creator(user: User = Depends(authorized)) -> User:
+        if user.role != 'creator':
+            raise catalog.CatalogError(403, 'creator_required', '需要创作者账号')
+        return user
+
+    def maintainer(user: User = Depends(authorized)) -> User:
+        if user.role != 'maintainer':
+            raise catalog.CatalogError(403, 'maintainer_required', '需要平台维护者账号')
+        return user
+
+    install_maintenance(app, connection, maintainer, storage, settings)
+
     def cookie_old(response: Response) -> None:
         response.delete_cookie(
             COOKIE, path='/api', httponly=True, samesite='lax', secure=settings.cookie_secure
@@ -184,24 +210,31 @@ def create_app(
         return {'status': 'ok', 'model_mode': settings.llm_mode}
 
     @app.post('/api/auth/register', status_code=201)
-    def register(data: Credentials, db: Session = Depends(connection)):
+    def register(data: Registration, request: Request, db: Session = Depends(connection)):
+        role = data.role or 'creator'
+        if role == 'maintainer' and not use_invite(db, data.email, data.invite):
+            raise catalog.CatalogError(403, 'invite_required', '需要有效的维护者邀请码')
         user = User(
-            email_normalized=data.email,
+            role=role, email_normalized=data.email,
             display_name=data.email.split('@')[0][:100],
             password_hash=password_hash(data.password),
         )
         db.add(user)
         try:
+            db.flush()
+            audit(db, 'auth.register', actor=user.id, request=request.state.request_id, data={'role': role})
             db.commit()
         except IntegrityError:
             raise catalog.CatalogError(409, 'email_registered', '这个邮箱已注册') from None
         return public_user(user)
 
     @app.post('/api/auth/login')
-    def login(data: Credentials, response: Response, db: Session = Depends(connection)):
+    def login(data: Credentials, response: Response, request: Request, db: Session = Depends(connection)):
         user = db.scalar(select(User).where(User.email_normalized == data.email))
         if not user or not verify_password(data.password, user.password_hash):
             raise catalog.CatalogError(401, 'invalid_credentials', '邮箱或密码不正确')
+        if data.role and data.role != user.role:
+            raise catalog.CatalogError(403, 'role_mismatch', '请选择账号注册时的角色')
         token = secrets.token_urlsafe(32)
         db.add(
             SessionToken(
@@ -210,6 +243,7 @@ def create_app(
                 expires_at=now() + timedelta(seconds=SESSION_TTL),
             )
         )
+        audit(db, 'auth.login', actor=user.id, request=request.state.request_id)
         db.commit()
         response.set_cookie(
             COOKIE,
@@ -230,13 +264,14 @@ def create_app(
     def logout(request: Request, response: Response, db: Session = Depends(connection)):
         if entry := active_session(request, db):
             entry.revoked_at = now()
+            audit(db, 'auth.logout', actor=entry.user_id, request=request.state.request_id)
             db.commit()
         cookie_old(response)
 
     @app.post('/api/assets', status_code=201)
     def upload(
-        file: Annotated[UploadFile, File()],
-        user: User = Depends(authorized),
+        file: Annotated[UploadFile, File()], request: Request,
+        user: User = Depends(creator),
         db: Session = Depends(connection),
     ):
         try:
@@ -259,12 +294,18 @@ def create_app(
                 sha256=sha256(data),
             )
         )
+        audit(db, 'asset.upload', actor=user.id, request=request.state.request_id,
+              data={'asset_id': asset_id, 'mime': mime, 'bytes': len(data)})
         db.commit()
         return {'asset_id': asset_id, 'mime_type': mime, 'byte_size': len(data)}
 
     @app.post('/api/jobs', status_code=202)
-    def create_job(data: JobRequest, user: User = Depends(authorized), db: Session = Depends(connection)):
+    def create_job(data: JobRequest, request: Request, user: User = Depends(creator),
+                   db: Session = Depends(connection)):
+        jobs.check_budget(db, user.id, settings.active_job_limit, settings.daily_job_limit)
         job = jobs.submit(db, user.id, data.prompt, data.asset_ids)
+        audit(db, 'job.submit', actor=user.id, job=job.id, request=request.state.request_id,
+              data={'asset_ids': [str(value) for value in data.asset_ids]})
         db.commit()
         return {'job_id': job.id, 'status': job.status}
 
@@ -298,10 +339,15 @@ def create_app(
 
     @app.post('/api/games/{game_id}/versions/{version_id}/preview')
     def preview(
-        game_id: UUID, version_id: UUID, user: User = Depends(authorized), db: Session = Depends(connection)
+        game_id: UUID, version_id: UUID, request: Request, user: User = Depends(creator),
+        db: Session = Depends(connection)
     ):
         _, version = catalog.owned_version(db, user.id, str(game_id), str(version_id))
-        return make_play(version, 'preview')
+        session = make_play(version, 'preview')
+        audit(db, 'game.preview', actor=user.id, request=request.state.request_id,
+              job=version.generation_job_id, version=version.id, play=session['play_session_id'])
+        db.commit()
+        return session
 
     @app.get('/api/games/{game_id}/versions/{version_id}/cover')
     def draft_cover(
@@ -315,9 +361,12 @@ def create_app(
 
     @app.post('/api/games/{game_id}/versions/{version_id}/publish')
     def publish(
-        game_id: UUID, version_id: UUID, user: User = Depends(authorized), db: Session = Depends(connection)
+        game_id: UUID, version_id: UUID, request: Request, user: User = Depends(creator),
+        db: Session = Depends(connection)
     ):
         version = catalog.publish(db, user.id, str(game_id), str(version_id))
+        audit(db, 'game.publish', actor=user.id, request=request.state.request_id,
+              job=version.generation_job_id, version=version.id)
         db.commit()
         return {
             'game_id': version.game_id,
@@ -339,14 +388,25 @@ def create_app(
         )
 
     @app.get('/api/games/{game_id}/play')
-    def play(game_id: UUID, db: Session = Depends(connection)):
-        return make_play(catalog.current_version(db, str(game_id)), 'public')
+    def play(game_id: UUID, request: Request, db: Session = Depends(connection)):
+        version = catalog.current_version(db, str(game_id))
+        session = make_play(version, 'public')
+        listing = db.get(Game, version.game_id).listing
+        if listing:
+            session['title'] = listing['title']
+        login_session = active_session(request, db)
+        audit(db, 'game.play', actor=login_session.user_id if login_session else None,
+              request=request.state.request_id, job=version.generation_job_id,
+              version=version.id, play=session['play_session_id'])
+        db.commit()
+        return session
 
     @app.get('/runtime/{play_token}')
     def runtime(play_token: str, request: Request, db: Session = Depends(connection)):
         claims = read_token(key, 'play', play_token)
         version = db.get(Version, claims['version']) if claims else None
-        if not version or (claims['mode'] == 'public' and version.state != 'published'):
+        game = db.get(Game, version.game_id) if version else None
+        if not game or game.visibility != 'active' or (claims['mode'] == 'public' and version.state != 'published'):
             raise catalog.CatalogError(404, 'invalid_play_session', '游戏运行授权已失效')
         entry = storage.get(version.entry_key, ENTRY_LIMIT)
         if sha256(entry) != version.artifact_sha256:
@@ -367,6 +427,26 @@ def create_app(
                 'X-Content-Type-Options': 'nosniff',
             },
         )
+
+    @app.post('/api/runtime/actions', status_code=204)
+    def play_action(data: PlayAction, request: Request, db: Session = Depends(connection)):
+        claims = read_token(key, 'event', data.event_token)
+        version = db.get(Version, claims['version']) if claims else None
+        if not version:
+            raise catalog.CatalogError(401, 'invalid_event_session', '运行记录授权已失效')
+        game = db.get(Game, version.game_id)
+        if game.visibility != 'active':
+            raise catalog.CatalogError(404, 'game_hidden', '游戏已下架')
+        action = f'play.{data.action}'
+        count = db.scalar(select(func.count()).select_from(Activity).where(
+            Activity.play_id == claims['sid'], Activity.action.in_(['play.ready', 'play.restart']),
+        ))
+        if count >= 20:
+            raise catalog.CatalogError(429, 'event_limit', '本次游玩的记录已达上限')
+        login_session = active_session(request, db)
+        audit(db, action, actor=login_session.user_id if login_session else None,
+              request=request.state.request_id, job=version.generation_job_id, version=version.id, play=claims['sid'])
+        db.commit()
 
     @app.post('/api/runtime/events', status_code=202)
     def event(data: EventRequest, db: Session = Depends(connection)):
@@ -420,6 +500,8 @@ def create_app(
             replay_status=None if replay_key else 'insufficient_context',
         )
         db.add(incident)
+        audit(db, 'play.incident', job=version.generation_job_id, version=version.id,
+              play=claims['sid'], data={'code': data.type, 'stage': data.stage})
         try:
             db.commit()
         except IntegrityError:

@@ -6,7 +6,7 @@ const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQ
 test('register, upload, generate, preview, publish and play a remote artifact', async ({ page }) => {
   const game = `极光旅程 ${randomUUID().slice(0, 8)}`;
   await page.goto('/');
-  await expect(page.locator('.game-card')).toHaveCount(3);
+  await expect.poll(() => page.locator('.game-card').count()).toBeGreaterThanOrEqual(3);
   await page.getByRole('link', { name: '开始创作' }).click();
   await page.getByRole('link', { name: '登录或注册' }).click();
   await page.getByRole('button', { name: '注册邮箱账号' }).click();
@@ -40,7 +40,12 @@ test('register, upload, generate, preview, publish and play a remote artifact', 
   await expect(page.getByRole('heading', { name: game })).toBeVisible();
   await page.getByRole('link', { name: `游玩 ${game}`, exact: true }).click();
   await expect(frame.locator('canvas')).toBeVisible();
-  await page.getByRole('button', { name: '退出' }).click();
+  const [logoutResponse] = await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === '/api/auth/logout'),
+    page.getByRole('button', { name: '退出' }).click(),
+  ]);
+  expect(logoutResponse.status()).toBe(204);
+  await expect(page.getByRole('link', { name: '登录', exact: true })).toBeVisible();
   await page.goto('/create');
   await expect(page.getByRole('link', { name: '登录或注册' })).toBeVisible();
 });

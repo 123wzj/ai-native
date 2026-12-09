@@ -71,7 +71,7 @@ def playtest(page: Page, count: int, tests: Playtest) -> dict:
 
 def run(
     entry: bytes, inputs: list[dict], viewport: dict | None = None, campaign: bool = False,
-    scenario: dict | None = None, capture: bool = False,
+    scenario: dict | None = None, capture: bool = False, arcade: bool = False,
 ) -> dict:
     errors: list[str] = []
     with sync_playwright() as playwright:
@@ -105,6 +105,8 @@ def run(
                 page.keyboard.press(event['code'])
         page.wait_for_timeout(100)
         report = page.evaluate('() => window.verifyCampaign()') if campaign and not errors else None
+        if arcade and not errors:
+            report = page.evaluate('() => window.verifyArcade()')
         if scenario is not None and not errors:
             report = playtest(page, scenario['level_count'], Playtest.model_validate(scenario['test']))
         screenshot = page.screenshot(timeout=4000, animations='disabled') if capture and not errors else None
@@ -117,7 +119,7 @@ def main() -> None:
     try:
         result = run(
             Path(payload['path']).read_bytes(), payload['inputs'], payload.get('viewport'),
-            payload.get('campaign', False), payload.get('scenario'), payload.get('capture', False),
+            payload.get('campaign', False), payload.get('scenario'), payload.get('capture', False), payload.get('arcade', False),
         )
         print(json.dumps(result))
     except Error:

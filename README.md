@@ -36,3 +36,15 @@
 - [MVP 规格](./docs/spec.md) · [执行计划](./docs/plan.md) · [实施任务](./docs/tasks.md)
 - [架构文档](./ARCHITECTURE.md) · [接口与游戏包](./docs/contracts/mvp.md) · [数据模型](./docs/data-model.md)
 - [快速验收](./docs/quickstart.md) · [实测记录](./docs/validation.md) · [开发规范](./AGENTS.md)
+
+## 维护者和新样例
+
+登录注册页提供玩家、创作者和平台维护者。维护者需由运维从 `backend/` 按指定邮箱签发一次性邀请。
+
+```powershell
+python -m ai_native.ops invite maintainer@example.com
+```
+
+在 Compose 环境也可运行 `docker compose exec api python -m ai_native.ops invite maintainer@example.com`。访问 `/ops` 可查看任务和模型记录、检查对象、修订目录、隔离游戏及重试失败任务。样例《极夜防线》《沉星回收队》《磁轨机关局》初始启动时自动准备。旧环境升级先执行数据库迁移，进行目录刷新时可运行 `python -m ai_native.ops archive-legacy --snapshot <新快照文件>`，该命令归档非本轮样例账号持有的游戏。旧版本和对象继续保存在私有库中。
+
+真实模型配置使用 HTTPS。安全创作覆盖横版、塔防、俯视采集和推箱解谜，生成结果由可信运行时解释。

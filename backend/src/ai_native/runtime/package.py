@@ -75,11 +75,15 @@ def normalize_image(data: bytes, declared_type: str, limit: int) -> tuple[bytes,
         raise TypeError('请选择 PNG 或 JPEG 素材')
     try:
         with Image.open(io.BytesIO(data), formats=('PNG', 'JPEG')) as image:
-            if Image.MIME[image.format] != declared_type or max(image.size) > 4096:
+            if Image.MIME[image.format] != declared_type or max(image.size) > 4096 or image.width * image.height > 8_000_000:
                 raise ValueError('图片实际格式与声明不符或尺寸过大')
             output = io.BytesIO()
             mode = 'RGBA' if declared_type == 'image/png' else 'RGB'
-            image.convert(mode).save(output, format=image.format)
+            if getattr(image, 'n_frames', 1) != 1:
+                raise ValueError('只支持静态 PNG 和 JPEG')
+            clean = image.convert(mode)
+            clean.info.clear()
+            clean.save(output, format=image.format)
             cleaned = output.getvalue()
     except (OSError, ValueError, Image.DecompressionBombError):
         raise ValueError('图片无法解码，或类型和尺寸不符合要求') from None

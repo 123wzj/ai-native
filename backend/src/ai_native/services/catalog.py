@@ -75,13 +75,15 @@ def owned_version(db: Session, owner: str, game_id: str, version_id: str) -> tup
     ).first()
     if result is None:
         raise CatalogError(404, 'version_missing', '找不到该游戏版本')
+    if result[0].visibility != 'active':
+        raise CatalogError(404, 'game_hidden', '游戏已下架')
     return result[0], result[1]
 
 
 def publish(db: Session, owner: str, game_id: str, version_id: str) -> Version:
     game = db.scalar(select(Game).where(Game.id == game_id, Game.owner_id == owner).with_for_update())
     version = db.get(Version, version_id)
-    if not game or not version or version.game_id != game.id:
+    if not game or game.visibility != 'active' or not version or version.game_id != game.id:
         raise CatalogError(404, 'version_missing', '找不到该游戏版本')
     if game.published_version_id == version.id:
         return version
@@ -102,6 +104,7 @@ def current_version(db: Session, game_id: str) -> Version:
         .where(
             Game.id == game_id,
             Version.game_id == Game.id,
+            Game.visibility == 'active',
             Version.state == 'published',
         )
     )
@@ -119,6 +122,7 @@ def cards(db: Session) -> list[dict]:
         )
         .join(User, Game.owner_id == User.id)
         .where(
+            Game.visibility == 'active',
             Version.state == 'published',
             Version.game_id == Game.id,
         )
@@ -129,11 +133,11 @@ def cards(db: Session) -> list[dict]:
         {
             'game_id': game.id,
             'version_id': version.id,
-            'title': version.title,
+            'title': (game.listing or {}).get('title', version.title),
             'cover_url': f'/api/games/{game.id}/cover',
             'author': author,
-            'description': version.description,
-            'tags': version.tags,
+            'description': (game.listing or {}).get('description', version.description),
+            'tags': (game.listing or {}).get('tags', version.tags),
             'published_at': utc_iso(version.published_at),
         }
         for game, version, author in rows
